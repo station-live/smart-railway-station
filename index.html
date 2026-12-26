@@ -14,17 +14,66 @@
 </head>
 <body>
   <h1>Smart Railway Station</h1>
+  <p id="link">Connecting...</p>
   <div class="grid">
-    <div class="card"><div>Washroom 1</div><div id="w" class="val">--</div></div>
-    <div class="card"><div>Crowd Density</div><div id="c" class="val">--</div></div>
+    <div class="card" id="washcard"><div>Washroom 1</div><div id="wash" class="val">--</div></div>
+    <div class="card" id="crowdcard"><div>Crowd Density</div><div id="crowd" class="val">--</div></div>
+    <div class="card" id="bagcard"><div>Luggage</div><div id="bag" class="val">--</div></div>
+    <div class="card" id="lostcard"><div>Lost and Found</div><div id="lost" class="val">--</div></div>
+    <div class="card" id="linecard"><div>Yellow Line</div><div id="line" class="val">--</div></div>
+    <div class="card" id="gatecard"><div>Entry Gate</div><div id="gate" class="val">--</div></div>
+    <div class="card" id="traincard"><div>Train</div><div id="train" class="val">--</div></div>
+    <div class="card" id="powercard"><div>Piezo Voltage</div><div id="power" class="val">--</div></div>
     <div class="card"><div>Escalation</div><div id="e" class="val">IDLE</div></div>
   </div>
   <button onclick="sim()">Simulate Alert</button>
+
+  <script src="https://cdn.jsdelivr.net/npm/mqtt@5.10.1/dist/mqtt.min.js"></script>
   <script>
+    const ROOT = "stationlive-nimra-7291/";
+    const el = id => document.getElementById(id);
+    let timer = null;
+
+    function show(name, msg) {
+      if (!el(name)) return;
+      el(name).textContent = msg;
+      el(name + "card").style.borderLeftColor =
+        msg.startsWith("RED") ? "#ef4444" : msg.startsWith("YELLOW") ? "#eab308" : "#22c55e";
+      if (name === "wash") escalate(msg.startsWith("RED"));
+    }
+
+    function escalate(on) {
+      if (!on) {
+        clearInterval(timer);
+        timer = null;
+        el("e").textContent = "IDLE";
+      } else if (!timer) {
+        const start = Date.now();
+        const tick = () => {
+          const s = Math.floor((Date.now() - start) / 1000);
+          const who = s >= 30 ? "MANAGER" : s >= 15 ? "SUPERVISOR" : "CLEANER";
+          el("e").textContent = who + " (" + s + "s)";
+        };
+        tick();
+        timer = setInterval(tick, 1000);
+      }
+    }
+
     function sim() {
-      document.getElementById("w").textContent = "RED";
-      document.getElementById("c").textContent = "46";
-      document.getElementById("e").textContent = "CLEANER (0s)";
+      show("wash", "RED: No water");
+      show("crowd", "RED: 46 people");
+    }
+
+    if (window.mqtt) {
+      const client = mqtt.connect("wss://broker.hivemq.com:8884/mqtt");
+      client.on("connect", () => {
+        el("link").textContent = "Connected to server";
+        client.subscribe(ROOT + "#");
+      });
+      client.on("close", () => el("link").textContent = "Disconnected, retrying...");
+      client.on("message", (topic, m) => show(topic.slice(ROOT.length), m.toString()));
+    } else {
+      el("link").textContent = "Offline: only simulation works";
     }
   </script>
 </body>
