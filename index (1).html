@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Smart Railway Station</title>
+<style>
+:root{--bg:#f4f5f7;--c:#fff;--t:#1d2433;--m:#667085;--l:#e3e6ec;--b:#2563eb}
+@media (prefers-color-scheme:dark){:root{--bg:#12151c;--c:#1b2030;--t:#e8ebf2;--m:#98a2b3;--l:#2a3145}}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,Arial,sans-serif;background:var(--bg);color:var(--t)}
+header{background:#1d2433;color:#fff;padding:12px 18px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px}
+header h1{font-size:18px;margin:0}.badge{font-size:12px;padding:3px 10px;border-radius:20px;background:#475467;margin:0 8px}
+.badge.live{background:#2e9e5b}.badge.demo{background:#d98a0b}
+main{max-width:1000px;margin:0 auto;padding:16px}h2{font-size:16px;margin:22px 0 8px}
+button{padding:8px 13px;font-size:14px;border:0;border-radius:8px;background:var(--b);color:#fff;cursor:pointer}
+button.alt{background:#e9ecf2;color:#1d2433}button.ok{background:#2e9e5b}
+#tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px}
+.tile{background:var(--c);border:1px solid var(--l);border-left:6px solid var(--s,#98a2b3);border-radius:10px;padding:12px 14px}
+.g{--s:#2e9e5b}.y{--s:#d98a0b}.r{--s:#d6403a}
+.tn{font-size:13px;color:var(--m)}.big{font-size:22px;font-weight:600;margin:4px 0}.sub{font-size:12px;color:var(--m);min-height:16px}
+.lab{font-size:12px;font-weight:600;color:var(--s,#98a2b3);margin-top:4px}
+.alert{background:var(--c);border:1px solid var(--l);border-left:6px solid var(--b);border-radius:10px;padding:12px 14px;margin-bottom:8px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+.alert.y{border-left-color:#d98a0b}.alert.r{border-left-color:#d6403a}
+.empty{padding:12px;color:var(--m);border:1px dashed var(--l);border-radius:10px;background:var(--c)}
+table{width:100%;border-collapse:collapse;background:var(--c);border:1px solid var(--l);font-size:14px}
+th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--l)}th{background:var(--bg)}
+#login{position:fixed;inset:0;background:var(--bg);display:flex;align-items:center;justify-content:center;z-index:5}
+#login div{background:var(--c);padding:26px;border-radius:12px;border:1px solid var(--l);width:300px}
+input{width:100%;padding:10px;font-size:16px;margin:8px 0;border:1px solid var(--l);border-radius:8px;background:var(--bg);color:var(--t)}
+.hide{display:none!important}.sr{position:absolute;width:1px;height:1px;overflow:hidden}
+</style>
+</head>
+<body>
+<div id="login"><div>
+<h2 style="margin-top:0">Station login</h2>
+<input id="pin" type="password" inputmode="numeric" placeholder="PIN" aria-label="PIN">
+<div id="lerr" style="color:#d6403a;min-height:20px" aria-live="polite"></div>
+<button id="lbtn">Log in</button>
+</div></div>
+<header>
+<h1>Smart Railway Station</h1>
+<div><span id="who"></span><span class="badge" id="badge">Connecting</span>
+<button class="alt" id="sim">Simulate Alert</button> <button class="alt" id="out">Log out</button></div>
+</header>
+<div class="sr" id="live" aria-live="assertive"></div>
+<main>
+<div id="tiles"></div>
+<div id="actions" style="margin-top:14px;display:flex;gap:8px;flex-wrap:wrap"></div>
+<section id="bagsec"><h2>Active luggage alerts</h2><div id="alerts"></div>
+<h2>Lost and Found</h2><div id="lost"></div></section>
+<section id="washsec"><h2>Washroom cleaning log (RFID)</h2><div id="clog"></div></section>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/mqtt@5.10.1/dist/mqtt.min.js"></script>
+<script>
+// ---------- SETTINGS (change here) ----------
+// Mosquitto needs a WebSockets listener: add "listener 9001" and "protocol websockets".
+// A page on GitHub Pages (https) needs a wss:// broker; for a laptop demo use ws://localhost:9001.
+const CONFIG = { broker: "wss://broker.hivemq.com:8884/mqtt", prefix: "stationlive-nimra-7291/", esc1: 15, esc2: 30,   // seconds (real: 900 and 1800)
+  pins: { "1111": "Guard", "2222": "Staff", "3333": "Passenger", "4444": "Manager" } };
+
+// which tiles each role can see
+const ACCESS = { Manager: "all", Guard: ["Yellow Line"], Staff: ["Washroom 1"], Passenger: ["Luggage", "Lost and Found"] };
+const can = n => ACCESS[user] === "all" || (ACCESS[user] || []).includes(n);
+let client = null;
+// send an action to every open dashboard (or apply it here if offline)
+function send(t, o) { if (client && client.connected) client.publish(CONFIG.prefix + t, JSON.stringify(o)); else msg(t, o); }
+const $ = s => document.querySelector(s);
+const h = (t, c, x) => { const e = document.createElement(t); if (c) e.className = c; if (x !== undefined) e.textContent = x; return e; };
+const S = { wash: {}, crowd: {}, yl: {}, train: {}, air: {}, energy: {}, bins: {}, gate: { ok: 0, no: 0 } };
+let A = [], L = [], C = [], user = null, mode = "connecting", nid = 1, ac = null;
+const LV = { green: "g", yellow: "y", red: "r" }, lbl = { g: "Normal", y: "Warning", r: "Alert", "": "No data" };
+const lv = x => LV[x] || "";
+const act = () => A.filter(a => a.st === "active");
+const age = a => (Date.now() - a.t) / 1000;
+const el = a => age(a) > CONFIG.esc2 ? "r" : age(a) > CONFIG.esc1 ? "y" : "";
+const cap = s => s ? s.charAt(0).toUpperCase() + s.slice(1) : "--";
+const last4 = c => c ? "****" + String(c).slice(-4) : "none";
+
+const T = [
+ ["Washroom 1", () => { const w = S.wash; return [w.state, w.state ? { green: "Clean", yellow: "Busy", red: "Needs cleaning" }[w.state] : "--", w.state ? "Water " + w.water + ", visits " + w.visits + ", " + (w.last_cleaned || "never cleaned") : ""]; }],
+ ["Crowd Density", () => [S.crowd.level, S.crowd.count != null ? S.crowd.count + " people" : "--", "Platform 1"]],
+ ["Luggage", () => { const n = act().length, w = act().some(a => el(a) === "r") ? "r" : act().some(a => el(a) === "y") ? "y" : n ? "y" : "g"; return [Object.keys(LV).find(k => LV[k] === w), n ? n + " unattended" : "Clear", "Bench sensors"]; }],
+ ["Lost and Found", () => { const n = L.filter(i => i.st === "In store").length; return [n ? "yellow" : "green", n + " in store", "Tagged bags"]; }],
+ ["Yellow Line", () => [S.yl.alert ? "red" : S.yl.state ? "green" : "", cap(S.yl.state), S.yl.alert ? "Someone near the edge" : "Platform edge safe"]],
+ ["Entry Gate", () => { const g = S.gate, l = g.last; return [l ? (l.result === "valid" ? "green" : "red") : "", g.ok + " valid, " + g.no + " denied", "Last card " + last4(l && l.card) + (l ? ", " + l.result : "")]; }],
+ ["Train", () => [{ approaching: "yellow", departing: "yellow", boarding: "green", idle: "green" }[S.train.state], cap(S.train.state), "Platform 1"]],
+ ["Air Quality", () => [S.air.level === "warming" ? "" : S.air.level, S.air.gas != null ? "Gas " + S.air.gas : "--", S.air.temp != null ? S.air.temp + " C, humidity " + S.air.humidity + "%, fan " + (S.air.fan ? "ON" : "off") : ""]],
+ ["Smart Bins", () => { const b = S.bins, m = Math.max(b.bin1 || 0, b.bin2 || 0); return [b.bin1 == null ? "" : b.littering || m > 80 ? "red" : m > 60 ? "yellow" : "green", b.bin1 == null ? "--" : "Bin1 " + b.bin1 + "%, Bin2 " + b.bin2 + "%", b.littering ? "Littering detected" : "No littering"]; }],
+ ["Footstep Energy", () => [S.energy.steps != null ? "green" : "", S.energy.steps != null ? S.energy.steps + " steps" : "--", S.energy.volts != null ? S.energy.volts + " V, " + S.energy.energy_mj + " mJ" : ""]],
+ ["Escalation", () => { const w = act().some(a => el(a) === "r") ? "r" : act().some(a => el(a) === "y") ? "y" : ""; return [w === "r" ? "red" : w === "y" ? "yellow" : "green", w === "r" ? "MANAGER" : w === "y" ? "WARNING" : act().length ? "NEW ALERT" : "IDLE", "Unattended bag timer"]; }]
+];
+
+function render() {
+  const g = $("#tiles"); g.textContent = "";
+  $("#sim").classList.toggle("hide", user === "Passenger");
+  const acts = $("#actions"); acts.textContent = "";
+  const add = (label, fn) => { const b = h("button", "ok", label); b.onclick = fn; acts.append(b); };
+  if (can("Yellow Line") && S.yl.alert) add("Clear yellow line alert", () => send("station/platform1/yellowline", { state: S.yl.state || "idle", alert: 0 }));
+  if (can("Washroom 1") && S.wash.state && S.wash.state !== "green") add("Mark washroom cleaned", () => send("station/washroom1/cleaning", { cleaner: user, time: new Date().toLocaleTimeString() }));
+  $("#bagsec").classList.toggle("hide", !can("Luggage"));
+  $("#washsec").classList.toggle("hide", !can("Washroom 1"));
+  T.filter(([n]) => can(n)).forEach(([n, f]) => { const [l, b, s] = f(), k = lv(l), c = h("div", "tile " + k);
+    c.append(h("div", "tn", n), h("div", "big", b), h("div", "sub", s || ""), h("div", "lab", lbl[k])); g.append(c); });
+
+  const a = $("#alerts"); a.textContent = "";
+  if (!act().length) a.append(h("div", "empty", "No unattended luggage right now."));
+  act().forEach(x => { const k = el(x), c = h("div", "alert " + k), d = h("div");
+    d.append(h("b", "", "Platform " + x.p + ", Bench " + x.b + (x.tag ? ", tag " + last4(x.tag) : "")),
+      h("div", "sub", "Waiting " + Math.round(age(x)) + " s" + (k === "r" ? ", MANAGER FLAGGED" : k === "y" ? ", waiting too long" : "")));
+    const bt = h("button", "ok", "Collected");
+    bt.onclick = () => { const t = prompt("Describe the bag (colour, type, contents):", ""); if (t === null) return;
+      x.st = "collected"; L.unshift({ d: t || "No description", p: x.p, b: x.b, tag: x.tag, t: Date.now(), st: "In store" }); render(); };
+    c.append(d); if (user !== "Passenger") c.append(bt); a.append(c); });
+
+  const l = $("#lost"); l.textContent = "";
+  const st = L.filter(i => i.st === "In store");
+  if (!st.length) l.append(h("div", "empty", "Nothing in the lost and found store."));
+  else { const t = h("table"), r = h("tr"); (user === "Passenger" ? ["Where"] : ["Where", "Tag", "Description", ""]).forEach(x => r.append(h("th", "", x))); t.append(r);
+    st.forEach(i => { const q = h("tr"), c = h("td"), bt = h("button", "alt", "Mark returned");
+      bt.onclick = () => { if (confirm("Owner showed ID proof and described the contents?")) { i.st = "Returned"; render(); } };
+      c.append(bt); q.append(h("td", "", "Platform " + i.p + ", Bench " + i.b)); if (user !== "Passenger") q.append(h("td", "", last4(i.tag)), h("td", "", i.d), c); t.append(q); });
+    l.append(t); }
+
+  const cl = $("#clog"); cl.textContent = "";
+  if (!C.length) cl.append(h("div", "empty", "No cleanings recorded yet."));
+  else { const t = h("table"), r = h("tr"); ["Washroom", "Cleaner", "Time"].forEach(x => r.append(h("th", "", x))); t.append(r);
+    C.forEach(i => { const q = h("tr"); q.append(h("td", "", i.w), h("td", "", i.n), h("td", "", i.t)); t.append(q); }); cl.append(t); }
+}
+
+function beep() { try { ac = ac || new (window.AudioContext || window.webkitAudioContext)(); const o = ac.createOscillator(); o.frequency.value = 880; o.connect(ac.destination); o.start(); setTimeout(() => o.stop(), 300); } catch (e) {} }
+
+function msg(t, o) {
+  if (!o || typeof o !== "object") return;
+  const p = t.split("/");
+  if (t.endsWith("/luggage")) {
+    const pf = ((p[1] || "").match(/\d+/) || [1])[0], ex = act().find(a => a.p == pf && a.b == o.bench);
+    if (o.state === "cleared") { if (ex) ex.st = "cleared"; }
+    else if (!ex) { A.unshift({ id: nid++, p: pf, b: o.bench, t: Date.now(), st: "active", tag: "" }); if (can("Luggage")) beep(); $("#live").textContent = "New unattended luggage alert, platform " + pf + ", bench " + o.bench; }
+  } else if (t === "station/lostfound/tag") {
+    const a = act().find(a => a.p == o.platform && a.b == o.bench) || L.find(i => i.p == o.platform && i.b == o.bench && !i.tag);
+    if (a) a.tag = o.tag;
+  } else if (t === "station/washroom1/status") S.wash = o;
+  else if (t === "station/washroom1/cleaning") { C.unshift({ w: "Washroom 1", n: o.cleaner, t: o.time }); C.length = Math.min(C.length, 10); S.wash = Object.assign({}, S.wash, { state: "green", last_cleaned: o.cleaner + " at " + o.time }); }
+  else if (t === "station/platform1/crowd") S.crowd = o;
+  else if (t === "station/platform1/yellowline") { if (o.alert && !S.yl.alert && can("Yellow Line")) beep(); S.yl = o; }
+  else if (t === "station/platform1/train") S.train = o;
+  else if (t === "station/air1/status") S.air = o;
+  else if (t === "station/energy") S.energy = o;
+  else if (t === "station/bins") S.bins = o;
+  else if (t === "station/gate1" && o.result) { o.result === "valid" ? S.gate.ok++ : S.gate.no++; S.gate.last = { card: o.card, result: o.result }; }
+  render();
+}
+
+function setMode(m) { mode = m; const b = $("#badge"); b.className = "badge " + (m === "live" ? "live" : m === "demo" ? "demo" : ""); b.textContent = m === "live" ? "Connected" : m === "demo" ? "Demo mode" : "Connecting"; }
+
+const STORY = [
+ [0, "station/platform1/train", { state: "approaching" }], [1, "station/platform1/crowd", { count: 3, level: "green" }],
+ [3, "station/platform1/crowd", { count: 6, level: "yellow" }], [5, "station/platform1/crowd", { count: 9, level: "red" }],
+ [6, "station/platform1/yellowline", { state: "approaching", alert: 1 }], [8, "station/platform1/yellowline", { state: "boarding", alert: 0 }],
+ [8, "station/platform1/train", { state: "boarding" }], [10, "station/platform2/luggage", { bench: 3 }],
+ [11, "station/lostfound/tag", { tag: "A1B2C3D4", platform: 2, bench: 3 }], [12, "station/bins", { bin1: 40, bin2: 85, littering: 1 }],
+ [13, "station/washroom1/status", { state: "red", busy: 0, visits: 5, water: "EMPTY", smell: 900, soap_cm: 4, last_cleaned: "never" }],
+ [15, "station/washroom1/cleaning", { cleaner: "Cleaner 1", time: "14:32" }], [16, "station/gate1", { result: "valid", card: "A1B2C3D4" }],
+ [17, "station/gate1", { result: "denied", card: "FFEE9900" }], [18, "station/air1/status", { level: "yellow", gas: 1700, temp: 33, humidity: 55, fan: 1 }],
+ [19, "station/energy", { steps: 12, volts: 2.1, energy_mj: 2.2 }], [20, "station/platform1/train", { state: "departing" }]
+];
+function demo() { if (mode === "live") return; setMode("demo");
+  const run = () => { STORY.forEach(([s, t, o]) => setTimeout(() => { if (mode === "demo") msg(t, o); }, s * 1000)); };
+  run(); setInterval(run, 60000); }
+
+function start() {
+  let ok = false;
+  try { if (typeof mqtt !== "undefined") { const c = mqtt.connect(CONFIG.broker, { reconnectPeriod: 5000 });
+    client = c;
+    c.on("connect", () => { ok = true; setMode("live"); c.subscribe(CONFIG.prefix + "station/#"); });
+    c.on("message", (t, m) => { try { msg(t.slice(CONFIG.prefix.length), JSON.parse(m.toString())); } catch (e) {} });
+    c.on("error", () => {}); } } catch (e) {}
+  setTimeout(() => { if (!ok) demo(); }, 4000);
+}
+
+let started = false;
+function enter(role) { user = role; $("#login").classList.add("hide"); $("#who").textContent = role + " "; try { sessionStorage.setItem("role", role); } catch (e) {} render(); if (!started) { started = true; setInterval(render, 1000); start(); } }
+$("#lbtn").onclick = () => { const r = CONFIG.pins[$("#pin").value]; if (r) enter(r); else $("#lerr").textContent = "Wrong PIN"; };
+$("#pin").onkeydown = e => { if (e.key === "Enter") $("#lbtn").onclick(); };
+$("#out").onclick = () => { try { sessionStorage.clear(); } catch (e) {} user = null; $("#pin").value = ""; $("#lerr").textContent = ""; $("#who").textContent = ""; $("#login").classList.remove("hide"); };
+$("#sim").onclick = () => {
+  if (can("Luggage")) msg("station/platform2/luggage", { bench: 1 + Math.floor(Math.random() * 4) });
+  if (can("Yellow Line")) msg("station/platform1/yellowline", { state: "approaching", alert: 1 });
+  if (can("Washroom 1")) msg("station/washroom1/status", { state: "red", water: "EMPTY", visits: 5 });
+};
+try { const r = sessionStorage.getItem("role"); if (ACCESS[r]) enter(r); } catch (e) {}
+</script>
+</body>
+</html>
