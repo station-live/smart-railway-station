@@ -57,7 +57,7 @@ input{width:100%;padding:10px;font-size:16px;margin:8px 0;border:1px solid var(-
 // ---------- SETTINGS (change here) ----------
 // Mosquitto needs a WebSockets listener: add "listener 9001" and "protocol websockets".
 // A page on GitHub Pages (https) needs a wss:// broker; for a laptop demo use ws://localhost:9001.
-const CONFIG = { broker: "ws://localhost:9001", esc1: 15, esc2: 30,   // seconds (real: 900 and 1800)
+const CONFIG = { broker: "wss://broker.hivemq.com:8884/mqtt", esc1: 15, esc2: 30,   // seconds (real: 900 and 1800)
   smellHigh: 1800,   // MQ-135 reading above this = high AQI (same as SMELL_LIMIT in the ESP32 code)
   pins: { "1111": "Staff", "2222": "Manager", "3333": "Passenger", "4444": "Guard" } };
 
@@ -200,8 +200,8 @@ function demo() { if (mode === "live") return; setMode("demo");
 function start() {
   let ok = false;
   try { if (typeof mqtt !== "undefined") { const c = mqtt.connect(CONFIG.broker, { reconnectPeriod: 5000 });
-    c.on("connect", () => { ok = true; setMode("live"); c.subscribe("station/#"); });
-    c.on("message", (t, m) => { try { msg(t, JSON.parse(m.toString())); } catch (e) {} });
+    c.on("connect", () => { ok = true; setMode("live"); c.subscribe("stationlive-nimra-7291/station/#"); });
+    c.on("message", (t, m) => { try { msg(t.replace("stationlive-nimra-7291/", ""), JSON.parse(m.toString())); } catch (e) {} });
     c.on("error", () => {}); } } catch (e) {}
   setTimeout(() => { if (!ok) demo(); }, 4000);
 }
