@@ -1,80 +1,149 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Smart Railway Station</title>
-  <style>
-    body { font-family: system-ui, sans-serif; background: #0b1120; color: #f8fafc; padding: 20px; }
-    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; }
-    .card { background: #111827; border: 1px solid #1f2937; border-left: 6px solid #475569; border-radius: 10px; padding: 14px; }
-    .val { font-size: 24px; font-weight: 700; margin-top: 6px; }
-    button { margin-top: 14px; padding: 10px 14px; border: 0; border-radius: 8px; background: #3b82f6; color: #fff; font-weight: 600; cursor: pointer; }
-  </style>
-</head>
-<body>
-  <h1>Smart Railway Station</h1>
-  <p id="link">Connecting...</p>
-  <div class="grid">
-    <div class="card" id="washcard"><div>Washroom 1</div><div id="wash" class="val">--</div></div>
-    <div class="card" id="crowdcard"><div>Crowd Density</div><div id="crowd" class="val">--</div></div>
-    <div class="card" id="bagcard"><div>Luggage</div><div id="bag" class="val">--</div></div>
-    <div class="card" id="lostcard"><div>Lost and Found</div><div id="lost" class="val">--</div></div>
-    <div class="card" id="linecard"><div>Yellow Line</div><div id="line" class="val">--</div></div>
-    <div class="card" id="gatecard"><div>Entry Gate</div><div id="gate" class="val">--</div></div>
-    <div class="card" id="traincard"><div>Train</div><div id="train" class="val">--</div></div>
-    <div class="card" id="powercard"><div>Piezo Voltage</div><div id="power" class="val">--</div></div>
-    <div class="card"><div>Escalation</div><div id="e" class="val">IDLE</div></div>
-  </div>
-  <button onclick="sim()">Simulate Alert</button>
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#f3f6fb">
+    <meta name="description" content="Live station operations dashboard for the Smart Railway Station IoT project.">
+    <link rel="icon" href="data:,">
+    <title>Smart Railway Station | Operations</title>
+    <link rel="stylesheet" href="style.css">
+    <script src="https://cdn.jsdelivr.net/npm/mqtt@5.10.1/dist/mqtt.min.js" defer></script>
+    <script src="config.js" defer></script>
+    <script src="app.js" defer></script>
+  </head>
+  <body>
+    <header class="topbar">
+      <a class="brand" href="#main" aria-label="Smart Railway Station dashboard">
+        <span class="brand-mark" aria-hidden="true">SR</span>
+        <span><strong>Smart Railway Station</strong><small>Operations control room</small></span>
+      </a>
+      <div class="header-tools">
+        <span id="connectionStatus" class="connection-badge" role="status">Connecting</span>
+        <div class="user-summary">
+          <span id="userName">Staff</span>
+          <span id="userRole" class="role-label">Sign in required</span>
+        </div>
+        <button id="logoutButton" class="button button-quiet" type="button" hidden>Log out</button>
+      </div>
+    </header>
 
-  <script src="https://cdn.jsdelivr.net/npm/mqtt@5.10.1/dist/mqtt.min.js"></script>
-  <script>
-    const ROOT = "stationlive-nimra-7291/";
-    const el = id => document.getElementById(id);
-    let timer = null;
+    <main id="main" class="page-shell">
+      <section class="welcome-row" aria-labelledby="page-title">
+        <div>
+          <p class="eyebrow">Station overview</p>
+          <h1 id="page-title">Good day, station team</h1>
+          <p class="subheading">Live equipment status, safety alerts and staff activity.</p>
+        </div>
+        <button id="simulateButton" class="button button-primary" type="button" disabled>
+          <span aria-hidden="true">＋</span> Simulate alert
+        </button>
+      </section>
 
-    function show(name, msg) {
-      if (!el(name)) return;
-      el(name).textContent = msg;
-      el(name + "card").style.borderLeftColor =
-        msg.startsWith("RED") ? "#ef4444" : msg.startsWith("YELLOW") ? "#eab308" : "#22c55e";
-      if (name === "wash") escalate(msg.startsWith("RED"));
-    }
+      <section class="status-grid" aria-label="Station area status">
+        <article class="status-card state-green" id="washroomCard" aria-labelledby="washroomTitle">
+          <div class="card-heading"><span class="card-icon" aria-hidden="true">W</span><span class="status-label">Operational</span></div>
+          <h2 id="washroomTitle">Washroom 1</h2><p class="metric" id="washroomMetric">4 visits</p>
+          <p class="card-detail" id="washroomDetail">Water OK · Soap 4.2 cm</p>
+        </article>
+        <article class="status-card state-green" id="crowdCard" aria-labelledby="crowdTitle">
+          <div class="card-heading"><span class="card-icon" aria-hidden="true">C</span><span class="status-label">Low density</span></div>
+          <h2 id="crowdTitle">Crowd Density</h2><p class="metric" id="crowdMetric">8 people</p>
+          <p class="card-detail" id="crowdDetail">Platform 1</p>
+        </article>
+        <article class="status-card state-green" id="luggageCard" aria-labelledby="luggageTitle">
+          <div class="card-heading"><span class="card-icon" aria-hidden="true">L</span><span class="status-label">All clear</span></div>
+          <h2 id="luggageTitle">Luggage</h2><p class="metric" id="luggageMetric">0 active alerts</p>
+          <p class="card-detail" id="luggageDetail">Platform 2 unattended bags</p>
+        </article>
+        <article class="status-card state-green" id="lostFoundCard" aria-labelledby="lostFoundTitle">
+          <div class="card-heading"><span class="card-icon" aria-hidden="true">F</span><span class="status-label">No items</span></div>
+          <h2 id="lostFoundTitle">Lost and Found</h2><p class="metric" id="lostFoundMetric">0 bags</p>
+          <p class="card-detail" id="lostFoundDetail">Collected items awaiting return</p>
+        </article>
+        <article class="status-card state-green" id="yellowLineCard" aria-labelledby="yellowLineTitle">
+          <div class="card-heading"><span class="card-icon" aria-hidden="true">!</span><span class="status-label">Clear</span></div>
+          <h2 id="yellowLineTitle">Yellow Line</h2><p class="metric" id="yellowLineMetric">Idle</p>
+          <p class="card-detail" id="yellowLineDetail">Platform 1</p>
+        </article>
+        <article class="status-card state-green" id="gateCard" aria-labelledby="gateTitle">
+          <div class="card-heading"><span class="card-icon" aria-hidden="true">G</span><span class="status-label">Ready</span></div>
+          <h2 id="gateTitle">Entry Gate</h2><p class="metric" id="gateMetric">No recent taps</p>
+          <p class="card-detail" id="gateDetail">Valid 0 · Denied 0 today</p>
+        </article>
+        <article class="status-card state-green" id="trainCard" aria-labelledby="trainTitle">
+          <div class="card-heading"><span class="card-icon" aria-hidden="true">T</span><span class="status-label">On schedule</span></div>
+          <h2 id="trainTitle">Train</h2><p class="metric" id="trainMetric">Idle</p>
+          <p class="card-detail" id="trainDetail">Platform 1</p>
+        </article>
+        <article class="status-card state-green" id="airCard" aria-labelledby="airTitle">
+          <div class="card-heading"><span class="card-icon" aria-hidden="true">A</span><span class="status-label">Good</span></div>
+          <h2 id="airTitle">Air Quality</h2><p class="metric" id="airMetric">900 ppm</p>
+          <p class="card-detail" id="airDetail">29.5° · 55% humidity</p>
+        </article>
+        <article class="status-card state-green" id="binsCard" aria-labelledby="binsTitle">
+          <div class="card-heading"><span class="card-icon" aria-hidden="true">B</span><span class="status-label">Clear</span></div>
+          <h2 id="binsTitle">Smart Bins</h2><p class="metric" id="binsMetric">40% · 85%</p>
+          <p class="card-detail" id="binsDetail">Bin 1 · Bin 2</p>
+        </article>
+        <article class="status-card state-green" id="energyCard" aria-labelledby="energyTitle">
+          <div class="card-heading"><span class="card-icon" aria-hidden="true">E</span><span class="status-label">Generating</span></div>
+          <h2 id="energyTitle">Footstep Energy</h2><p class="metric" id="energyMetric">2.2 mJ</p>
+          <p class="card-detail" id="energyDetail">12 steps · 2.1 V</p>
+        </article>
+        <article class="status-card state-green" id="escalationCard" aria-labelledby="escalationTitle">
+          <div class="card-heading"><span class="card-icon" aria-hidden="true">↑</span><span class="status-label">No escalation</span></div>
+          <h2 id="escalationTitle">Escalation</h2><p class="metric" id="escalationMetric">All clear</p>
+          <p class="card-detail" id="escalationDetail">No active luggage alerts</p>
+        </article>
+      </section>
 
-    function escalate(on) {
-      if (!on) {
-        clearInterval(timer);
-        timer = null;
-        el("e").textContent = "IDLE";
-      } else if (!timer) {
-        const start = Date.now();
-        const tick = () => {
-          const s = Math.floor((Date.now() - start) / 1000);
-          const who = s >= 30 ? "MANAGER" : s >= 15 ? "SUPERVISOR" : "CLEANER";
-          el("e").textContent = who + " (" + s + "s)";
-        };
-        tick();
-        timer = setInterval(tick, 1000);
-      }
-    }
+      <section class="staff-grid" aria-label="Staff tools and activity">
+        <article class="panel alerts-panel">
+          <div class="panel-heading">
+            <div><p class="eyebrow">Needs attention</p><h2>Active luggage alerts</h2></div>
+            <span id="activeAlertCount" class="count-badge">0</span>
+          </div>
+          <p id="alertAnnouncement" class="sr-only" aria-live="polite" aria-atomic="true"></p>
+          <ul id="activeAlerts" class="alert-list"><li class="empty-state">No active luggage alerts.</li></ul>
+        </article>
 
-    function sim() {
-      show("wash", "RED: No water");
-      show("crowd", "RED: 46 people");
-    }
+        <article class="panel">
+          <div class="panel-heading"><div><p class="eyebrow">RFID activity</p><h2>Cleaning log</h2></div></div>
+          <div class="table-wrap">
+            <table>
+              <caption class="sr-only">The 10 most recent washroom cleanings</caption>
+              <thead><tr><th scope="col">Area</th><th scope="col">Cleaner</th><th scope="col">Time</th></tr></thead>
+              <tbody id="cleaningLog"><tr><td colspan="3" class="empty-state">No cleanings recorded yet.</td></tr></tbody>
+            </table>
+          </div>
+        </article>
 
-    if (window.mqtt) {
-      const client = mqtt.connect("wss://broker.hivemq.com:8884/mqtt");
-      client.on("connect", () => {
-        el("link").textContent = "Connected to server";
-        client.subscribe(ROOT + "#");
-      });
-      client.on("close", () => el("link").textContent = "Disconnected, retrying...");
-      client.on("message", (topic, m) => show(topic.slice(ROOT.length), m.toString()));
-    } else {
-      el("link").textContent = "Offline: only simulation works";
-    }
-  </script>
-</body>
+        <article class="panel lost-panel">
+          <div class="panel-heading"><div><p class="eyebrow">Recovered property</p><h2>Lost and Found</h2></div></div>
+          <div class="table-wrap">
+            <table>
+              <caption class="sr-only">Collected bags and their return status</caption>
+              <thead><tr><th scope="col">Item</th><th scope="col">Tag ID</th><th scope="col">Status</th><th scope="col">Action</th></tr></thead>
+              <tbody id="lostFoundItems"><tr><td colspan="4" class="empty-state">No collected bags yet.</td></tr></tbody>
+            </table>
+          </div>
+        </article>
+      </section>
+      <p class="privacy-note">For privacy, entry card IDs are shown only by their last four characters. Demo accounts are for classroom use only.</p>
+    </main>
+
+    <div id="loginGate" class="login-backdrop" role="dialog" aria-modal="true" aria-labelledby="loginTitle">
+      <form id="loginForm" class="login-card">
+        <div class="brand-mark" aria-hidden="true">SR</div>
+        <p class="eyebrow">Staff access</p>
+        <h2 id="loginTitle">Sign in to the control room</h2>
+        <p class="login-note">Demo PINs: guard 1111 · supervisor 2222 · manager 3333. Real staff accounts would be added later.</p>
+        <label for="pinInput">Staff PIN</label>
+        <input id="pinInput" name="pin" type="password" inputmode="numeric" autocomplete="one-time-code" maxlength="4" pattern="[0-9]{4}" required>
+        <p id="loginError" class="form-error" role="alert"></p>
+        <button class="button button-primary button-wide" type="submit">Continue</button>
+      </form>
+    </div>
+  </body>
 </html>
