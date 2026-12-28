@@ -1,0 +1,174 @@
+// Washroom Air Level Monitor: MQ-135 -> Smart Railway Station Website (via MQTT)
+// Website: https://station-live.github.io/smart-railway-station/
+// Wiring:  MQ-135 AO -> 10k resistor -> D35, and D35 -> 15k resistor -> GND
+// Note:    "aqi" value is an ESTIMATED odour level (0-500), not official AQI.
+
+#include <WiFi.h>
+#include <PubSubClient.h>
+
+// ===================== CONFIGURATION =====================
+// Must be a 2.4 GHz Wi-Fi network (ESP32 does NOT support 5 GHz)
+const char* WIFI_SSID     = "GANDHI 5G";     // e.g. phone hotspot or 2.4GHz router band
+const char* WIFI_PASSWORD = "THNCPHG6";
+
+// MQTT settings (matches your website)
+const char* MQTT_BROKER   = "broker.hivemq.com";
+const int   MQTT_PORT     = 1883;
+const char* TOPIC         = "stationlive-nimra-7291/station/washroom1/status";
+const char* LWT_PAYLOAD   = "{\"state\":\"offline\",\"smell\":0,\"aqi\":0,\"visits\":0}";
+const char* WEBSITE_URL   = "https://station-live.github.io/smart-railway-station/";
+
+// Sensor settings
+const int  SENSOR_PIN     = 35;
+const int  SMELL_LIMIT    = 1800;   // Matches smellHigh on your website
+const bool USE_DIVIDER    = false;  // Set to TRUE only AFTER adding 10k + 15k voltage divider
+
+// Timing settings
+const int           SMELL_SAMPLES      = 20;      // Average of 20 readings for stability
+const unsigned long SAMPLE_INTERVAL_MS = 10;      // Take 1 sample every 10ms
+const unsigned long SEND_INTERVAL_MS   = 2000;    // Update website & serial every 2 seconds
+const unsigned long WIFI_RETRY_MS      = 5000;    // Retry Wi-Fi every 5s if dropped
+const unsigned long MQTT_RETRY_MS      = 3000;    // Retry MQTT every 3s if dropped
+const unsigned long WARMUP_MS          = 180000;  // 3-minute MQ-135 heater warm-up notice
+// =========================================================
+
+WiFiClient wifiClient;
+PubSubClient mqtt(wifiClient);
+
+unsigned long lastSend      = 0;
+unsigned long lastSample    = 0;
+unsigned long lastMqttRetry = 0;
+unsigned long lastWifiRetry = 0;
+
+long smellSum        = 0;
+int  smellCount      = 0;
+int  latestSmell     = 0;
+bool hasSmellReading = false;
+bool wasWifiConnected = false;
+
+int readSensor() {
+  int raw = analogRead(SENSOR_PIN);  // 0 to 4095
+  if (USE_DIVIDER) {
+    // Scale 0-3V divider output back up to match the 0-4095 (5V) scale
+    raw = constrain(raw * 5 / 3, 0, 4095);
+  }
+  return raw;
+}
+
+void updateSmellNonBlocking(unsigned long now) {
+  if (now - lastSample < SAMPLE_INTERVAL_MS) return;
+  lastSample = now;
+
+  smellSum += readSensor();
+  smellCount++;
+
+  if (smellCount >= SMELL_SAMPLES) {
+    latestSmell = smellSum / SMELL_SAMPLES;
+    hasSmellReading = true;
+    smellSum = 0;
+    smellCount = 0;
+  }
+}
+
+void maintainConnections(unsigned long now) {
+  // 1. Check Wi-Fi
+  if (WiFi.status() != WL_CONNECTED) {
+    if (wasWifiConnected) {
+      Serial.println("[WiFi] Connection lost! Reconnecting...");
+      wasWifiConnected = false;
+    }
+    if (now - lastWifiRetry >= WIFI_RETRY_MS) {
+      lastWifiRetry = now;
+      Serial.printf("[WiFi] Connecting to \"%s\" ...\n", WIFI_SSID);
+      WiFi.disconnect();
+      WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+    }
+    return;
+  }
+
+  // Just connected to Wi-Fi
+  if (!wasWifiConnected) {
+    wasWifiConnected = true;
+    Serial.println("\n[WiFi] CONNECTED!");
+    Serial.print("[WiFi] ESP32 IP Address: ");
+    Serial.println(WiFi.localIP());
+    Serial.print("[INFO] Live Dashboard:   ");
+    Serial.println(WEBSITE_URL);
+    Serial.println();
+  }
+
+  // 2. Check MQTT
+  if (!mqtt.connected() && (now - lastMqttRetry >= MQTT_RETRY_MS)) {
+    lastMqttRetry = now;
+    String clientId = "esp32-" + String((uint32_t)ESP.getEfuseMac(), HEX);
+    Serial.print("[MQTT] Connecting to broker... ");
+    bool connected = mqtt.connect(clientId.c_str(), nullptr, nullptr,
+                                  TOPIC, 0, true, LWT_PAYLOAD);
+    if (connected) {
+      Serial.println("CONNECTED!");
+    } else {
+      Serial.printf("FAILED (code %d). Retrying in 3s...\n", mqtt.state());
+    }
+  }
+}
+
+void publishStatus(unsigned long now) {
+  // Wait until at least one full 20-sample average is ready
+  if (!hasSmellReading) return;
+
+  int smell = latestSmell;
+  int aqi   = constrain(map(smell, 0, 4095, 0, 500), 0, 500);
+  String state = (smell > SMELL_LIMIT) ? "red" : "green";
+
+  String msg = "{\"state\":\"" + state +
+               "\",\"smell\":" + String(smell) +
+               ",\"aqi\":" + String(aqi) +
+               ",\"visits\":0}";
+
+  bool sent = false;
+  if (mqtt.connected()) {
+    sent = mqtt.publish(TOPIC, msg.c_str(), true);
+  }
+
+  Serial.printf("Odour/AQI(est): %3d | Raw Smell: %4d | State: %-5s | Website: %s%s\n",
+                aqi,
+                smell,
+                state.c_str(),
+                sent ? "UPDATED" : "OFFLINE (not sent)",
+                (now < WARMUP_MS) ? " | [Warming up]" : "");
+
+  lastSend = now;
+}
+
+void setup() {
+  Serial.begin(115200);
+  delay(500);
+
+  Serial.println("\n==========================================");
+  Serial.println("  Smart Railway Station - Washroom Monitor");
+  Serial.print("  Website: ");
+  Serial.println(WEBSITE_URL);
+  Serial.println("==========================================\n");
+
+  analogSetPinAttenuation(SENSOR_PIN, ADC_11db);
+
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+  mqtt.setServer(MQTT_BROKER, MQTT_PORT);
+}
+
+void loop() {
+  unsigned long now = millis();
+
+  maintainConnections(now);
+
+  if (mqtt.connected()) {
+    mqtt.loop();
+  }
+
+  updateSmellNonBlocking(now);
+
+  if (now - lastSend >= SEND_INTERVAL_MS) {
+    publishStatus(now);
+  }
+}
