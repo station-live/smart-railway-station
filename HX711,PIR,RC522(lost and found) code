@@ -1,0 +1,143 @@
+// Unattended Luggage + Lost and Found: Load cell + PIR + Buzzer + RC522 -> Website (via MQTT)
+// Website: https://station-live.github.io/smart-railway-station/
+// Wiring:  HX711: VCC -> 3V3, GND -> GND, DT -> D16, SCK -> D4
+//          PIR:   VCC -> VIN, GND -> GND, OUT -> D13
+//          Buzzer: + -> D32, - -> GND
+//          RC522: 3.3V -> 3V3, GND -> GND, SDA -> D5, SCK -> D18, MOSI -> D23, MISO -> D19, RST -> D22
+// Libraries: "HX711 Arduino Library" (Bogdan Necula) and "MFRC522"
+// Keep the bench plate EMPTY while the ESP32 starts.
+
+#include <WiFi.h>
+#include <PubSubClient.h>
+#include <SPI.h>
+#include <MFRC522.h>
+#include <HX711.h>
+
+// ===================== CONFIGURATION =====================
+// Must be a 2.4 GHz Wi-Fi network (ESP32 does NOT support 5 GHz)
+const char* WIFI_SSID     = "GANDHI 5G";   // <-- Change if this is 5 GHz-only
+const char* WIFI_PASSWORD = "THNCPHG6";
+
+const char* MQTT_BROKER = "broker.hivemq.com";
+const int   MQTT_PORT   = 1883;
+const char* TOPIC       = "stationlive-nimra-7291/station/platform1/luggage";
+const char* TAG_TOPIC   = "stationlive-nimra-7291/station/lostfound/tag";
+
+const int   BENCH       = 1;
+const int   DT_PIN = 16, SCK_PIN = 4, PIR_PIN = 13, BUZZER_PIN = 32, SS_PIN = 5, RST_PIN = 22;
+const float CALIBRATION  = 420.0;  // adjust until a known weight reads correctly in grams
+const float MIN_WEIGHT_G = 50;     // heavier than this = bag on bench
+
+const unsigned long UNATTENDED_MS = 10000;  // bag with nobody near for 10 s
+const unsigned long REMOVED_MS    = 2000;   // bag gone for 2 s = cleared
+const unsigned long WIFI_RETRY_MS = 10000;  // 10s so handshake isn't interrupted
+const unsigned long MQTT_RETRY_MS = 3000;
+// =========================================================
+
+WiFiClient wifiClient;
+PubSubClient mqtt(wifiClient);
+HX711 scale;
+MFRC522 rfid(SS_PIN, RST_PIN);
+
+float weight = 0;
+bool alerted = false;
+bool pending = true;   // send "cleared" once at start
+unsigned long aloneSince = 0, emptySince = 0, lastPrint = 0, lastMqttRetry = 0, lastWifiRetry = 0;
+
+void maintainConnections(unsigned long now) {
+  if (WiFi.status() != WL_CONNECTED) {
+    if (now - lastWifiRetry >= WIFI_RETRY_MS) {
+      lastWifiRetry = now;
+      Serial.printf("[WiFi] Connecting to \"%s\" ...\n", WIFI_SSID);
+      WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+    }
+    return;
+  }
+  if (!mqtt.connected() && (now - lastMqttRetry >= MQTT_RETRY_MS)) {
+    lastMqttRetry = now;
+    String clientId = "esp32-luggage-" + String((uint32_t)ESP.getEfuseMac(), HEX);
+    // No "offline" message here: the website would treat it as a new bag
+    if (mqtt.connect(clientId.c_str())) {
+      Serial.println("[MQTT] CONNECTED!");
+      pending = true;  // re-sync current state on reconnect
+    } else {
+      Serial.printf("[MQTT] FAILED (code %d). Retrying...\n", mqtt.state());
+    }
+  }
+}
+
+void checkTag() {
+  if (!rfid.PICC_IsNewCardPresent() || !rfid.PICC_ReadCardSerial()) return;
+
+  String tag = "";
+  for (byte i = 0; i < rfid.uid.size; i++) {
+    if (rfid.uid.uidByte[i] < 0x10) tag += "0";
+    tag += String(rfid.uid.uidByte[i], HEX);
+  }
+  tag.toUpperCase();
+
+  String msg = "{\"tag\":\"" + tag + "\",\"platform\":1,\"bench\":" + String(BENCH) + "}";
+  bool sent = mqtt.connected() && mqtt.publish(TAG_TOPIC, msg.c_str());
+  Serial.printf("Tag %s | %s\n", tag.c_str(), sent ? "SENT" : "not sent (offline)");
+
+  rfid.PICC_HaltA();
+  rfid.PCD_StopCrypto1();
+}
+
+void setup() {
+  Serial.begin(115200);
+  pinMode(PIR_PIN, INPUT);
+  pinMode(BUZZER_PIN, OUTPUT);
+
+  scale.begin(DT_PIN, SCK_PIN);
+  scale.set_scale(CALIBRATION);
+  if (scale.wait_ready_timeout(2000)) scale.tare();
+  else Serial.println("HX711 not found, check wiring");
+
+  SPI.begin();
+  rfid.PCD_Init();
+
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+  lastWifiRetry = millis();
+  mqtt.setServer(MQTT_BROKER, MQTT_PORT);
+}
+
+void loop() {
+  unsigned long now = millis();
+  maintainConnections(now);
+  if (mqtt.connected()) mqtt.loop();
+
+  if (scale.is_ready()) weight = scale.get_units(1);
+  bool bag = weight > MIN_WEIGHT_G;
+  bool person = digitalRead(PIR_PIN) == HIGH;
+
+  // Count time the bag has been left alone
+  if (!bag || person) aloneSince = now;
+  if (bag) emptySince = now;
+
+  if (!alerted && bag && now - aloneSince >= UNATTENDED_MS) {
+    alerted = true;
+    pending = true;
+  }
+  if (alerted && !bag && now - emptySince >= REMOVED_MS) {
+    alerted = false;
+    pending = true;
+  }
+
+  digitalWrite(BUZZER_PIN, alerted ? HIGH : LOW);
+
+  // Send only when something changes
+  if (pending && mqtt.connected()) {
+    String msg = "{\"bench\":" + String(BENCH) + ",\"state\":\"" + (alerted ? "unattended" : "cleared") + "\"}";
+    if (mqtt.publish(TOPIC, msg.c_str(), true)) pending = false;
+  }
+
+  checkTag();
+
+  if (now - lastPrint >= 1000) {
+    lastPrint = now;
+    Serial.printf("Weight: %.0f g | Motion: %s | Alert: %s\n",
+                  weight, person ? "YES" : "no", alerted ? "UNATTENDED" : "no");
+  }
+}
