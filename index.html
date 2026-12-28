@@ -110,8 +110,8 @@ function render() {
     const c = h("div", "tile " + (w.done ? "g" : status === "Needs cleaning" ? "r" : status === "Busy" ? "y" : status === "Clean" ? "g" : ""));
     c.append(h("div", "tn", "Washroom 1"),
       h("div", "big", status),
-      h("div", "big", "AQI: " + (has ? w.smell + (hi ? " (HIGH)" : " (Good)") : "--")),
-      h("div", "sub", !has ? "Waiting for sensor" : live ? "Live reading" : "No new reading for over 10 s"));
+      h("div", "big", "AQI: " + (!has || !w.smell ? "--" : (w.aqi ?? Math.round(w.smell * 500 / 4095)) + (hi ? " (HIGH)" : " (Good)"))),
+      h("div", "sub", !has ? "Waiting for sensor" : !live ? "No new reading for over 10 s" : !w.smell ? "No signal from sensor" : "Live reading"));
     if (mg) c.append(h("div", "sub", "Water " + (w.water || "--") + ", visits " + (w.visits == null ? "--" : w.visits) + ", " + (w.last_cleaned || "never cleaned")));
     if (hi && !w.done) c.append(h("div", "lab", "High AQI: clean this first"));
     if (st) { const l = h("label", "tick"), cb = h("input"); cb.type = "checkbox"; cb.checked = w.done; cb.onchange = () => tick(w, n, cb.checked);
