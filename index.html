@@ -90,7 +90,7 @@ const nowT = () => new Date().toLocaleTimeString([], { hour: "2-digit", minute: 
 const high = w => w.smell > CONFIG.smellHigh;
 const prio = w => w.needs && !w.done ? (high(w) ? 3 : 2) : w.done ? 0 : 1;
 const show = (id, on) => $(id).classList.toggle("hide", !on);
-function setW(n, o) { const w = W[n - 1]; if (!w) return; const needs = o.state === "red" || o.smell > CONFIG.smellHigh; if (needs && !w.needs) w.done = false; Object.assign(w, o, { needs }); }
+function setW(n, o) { const w = W[n - 1]; if (!w) return; const needs = o.state === "red" || o.smell > CONFIG.smellHigh; if (needs && !w.needs) w.done = false; Object.assign(w, o, { needs, at: Date.now() }); }
 function cleanedMsg(n, o) { const w = W[n - 1]; if (!w) return; Object.assign(w, { state: "green", needs: false, done: true, doneAt: o.time, last_cleaned: o.cleaner + " at " + o.time }); C.unshift({ w: "Washroom " + n, n: o.cleaner, t: o.time }); C.length = Math.min(C.length, 10); }
 function tick(w, n, on) {
   if (on) { w.done = true; w.doneAt = nowT(); w.logRef = { w: "Washroom " + n, n: "Staff", t: w.doneAt }; C.unshift(w.logRef); C.length = Math.min(C.length, 10); }
@@ -104,10 +104,14 @@ function render() {
 
   const wc = $("#wcards"); wc.textContent = "";
   W.map((w, i) => [w, i + 1]).sort((a, b) => prio(b[0]) - prio(a[0])).forEach(([w, n]) => {
-    const hi = high(w), c = h("div", "tile " + (w.done ? "g" : hi || w.state === "red" ? "r" : w.state === "yellow" ? "y" : w.state ? "g" : ""));
+    const hi = high(w), has = w.smell != null, live = has && Date.now() - w.at < 10000;
+    // Status: cleaned tick first, then high AQI or red, then busy, otherwise clean
+    const status = w.done ? "Cleaned at " + w.doneAt : hi || w.state === "red" ? "Needs cleaning" : w.state === "yellow" ? "Busy" : w.state || has ? "Clean" : "--";
+    const c = h("div", "tile " + (w.done ? "g" : status === "Needs cleaning" ? "r" : status === "Busy" ? "y" : status === "Clean" ? "g" : ""));
     c.append(h("div", "tn", "Washroom 1"),
-      h("div", "big", w.done ? "Cleaned at " + w.doneAt : ({ green: "Clean", yellow: "Busy", red: "Needs cleaning" })[w.state] || "--"));
-    c.append(h("div", "sub", "Air quality (AQI): " + (w.smell == null ? "--" : (hi ? "HIGH" : "Good") + " (" + w.smell + ")")));
+      h("div", "big", status),
+      h("div", "big", "AQI: " + (has ? w.smell + (hi ? " (HIGH)" : " (Good)") : "--")),
+      h("div", "sub", !has ? "Waiting for sensor" : live ? "Live reading" : "No new reading for over 10 s"));
     if (mg) c.append(h("div", "sub", "Water " + (w.water || "--") + ", visits " + (w.visits == null ? "--" : w.visits) + ", " + (w.last_cleaned || "never cleaned")));
     if (hi && !w.done) c.append(h("div", "lab", "High AQI: clean this first"));
     if (st) { const l = h("label", "tick"), cb = h("input"); cb.type = "checkbox"; cb.checked = w.done; cb.onchange = () => tick(w, n, cb.checked);
