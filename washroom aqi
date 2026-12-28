@@ -21,7 +21,7 @@ const char* WEBSITE_URL   = "https://station-live.github.io/smart-railway-statio
 // Sensor settings
 const int  SENSOR_PIN     = 35;
 const int  SMELL_LIMIT    = 1800;   // Matches smellHigh on your website
-const bool USE_DIVIDER    = false;  // Set to TRUE only AFTER adding 10k + 15k voltage divider
+const bool USE_DIVIDER    = true;  // Set to TRUE only AFTER adding 10k + 15k voltage divider
 
 // Timing settings
 const int           SMELL_SAMPLES      = 20;      // Average of 20 readings for stability
