@@ -46,7 +46,7 @@ input{width:100%;padding:10px;font-size:16px;margin:8px 0;border:1px solid var(-
 <div class="sr" id="live" aria-live="assertive"></div>
 <main>
 <div id="ysec"><h2>Yellow line alerts</h2><div id="ycards"></div></div>
-<div id="wsec"><h2>Washrooms</h2><div id="wcards"></div></div>
+<div id="wsec"><h2>Washroom</h2><div id="wcards"></div></div>
 <div id="tsec"><div id="tiles"></div></div>
 <div id="asec"><h2>Unattended luggage</h2><div id="alerts"></div></div>
 <div id="lsec"><h2>Lost and Found</h2><div id="lost"></div></div>
@@ -85,7 +85,7 @@ const T = [
  ["Escalation", () => { const w = act().some(a => el(a) === "r") ? "r" : act().some(a => el(a) === "y") ? "y" : ""; return [w === "r" ? "red" : w === "y" ? "yellow" : "green", w === "r" ? "ESCALATED" : w === "y" ? "OVERDUE" : act().length ? "WAITING" : "IDLE", "Unhandled luggage alerts"]; }]
 ];
 
-const W = [1, 2, 3, 4].map(() => ({ done: false, needs: false }));
+const W = [1].map(() => ({ done: false, needs: false }));
 const nowT = () => new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 const high = w => w.smell > CONFIG.smellHigh;
 const prio = w => w.needs && !w.done ? (high(w) ? 3 : 2) : w.done ? 0 : 1;
@@ -105,9 +105,9 @@ function render() {
   const wc = $("#wcards"); wc.textContent = "";
   W.map((w, i) => [w, i + 1]).sort((a, b) => prio(b[0]) - prio(a[0])).forEach(([w, n]) => {
     const hi = high(w), c = h("div", "tile " + (w.done ? "g" : hi || w.state === "red" ? "r" : w.state === "yellow" ? "y" : w.state ? "g" : ""));
-    c.append(h("div", "tn", "Washroom " + n),
-      h("div", "big", w.done ? "Cleaned at " + w.doneAt : ({ green: "Clean", yellow: "Busy", red: "Needs cleaning" })[w.state] || "--"),
-      h("div", "sub", "Air quality (AQI): " + (w.smell == null ? "--" : (hi ? "HIGH" : "Good") + " (" + w.smell + ")")));
+    c.append(h("div", "tn", "Washroom 1"),
+      h("div", "big", w.done ? "Cleaned at " + w.doneAt : ({ green: "Clean", yellow: "Busy", red: "Needs cleaning" })[w.state] || "--"));
+    c.append(h("div", "sub", "Air quality (AQI): " + (w.smell == null ? "--" : (hi ? "HIGH" : "Good") + " (" + w.smell + ")")));
     if (mg) c.append(h("div", "sub", "Water " + (w.water || "--") + ", visits " + (w.visits == null ? "--" : w.visits) + ", " + (w.last_cleaned || "never cleaned")));
     if (hi && !w.done) c.append(h("div", "lab", "High AQI: clean this first"));
     if (st) { const l = h("label", "tick"), cb = h("input"); cb.type = "checkbox"; cb.checked = w.done; cb.onchange = () => tick(w, n, cb.checked);
@@ -124,7 +124,7 @@ function render() {
     yc.append(c); });
 
   const g = $("#tiles"); g.textContent = "";
-  T.filter(([n]) => ps ? (n === "Luggage" || n === "Air Quality") : gd ? n === "Yellow Line" : true).forEach(([n, f]) => { const [l, b, s] = f(), k = lv(l), c = h("div", "tile " + k);
+  T.filter(([n]) => ps ? (n === "Luggage" || n === "Air Quality") : gd ? n === "Yellow Line" : n !== "Air Quality").forEach(([n, f]) => { const [l, b, s] = f(), k = lv(l), c = h("div", "tile " + k);
     c.append(h("div", "tn", n), h("div", "big", b), h("div", "sub", s || ""), h("div", "lab", lbl[k])); g.append(c); });
 
   const a = $("#alerts"); a.textContent = "";
@@ -185,11 +185,8 @@ const STORY = [
  [6, "station/platform1/yellowline", { state: "approaching", alert: 1 }], [8, "station/platform1/yellowline", { state: "boarding", alert: 0 }],
  [8, "station/platform1/train", { state: "boarding" }], [10, "station/platform2/luggage", { bench: 3 }],
  [11, "station/lostfound/tag", { tag: "A1B2C3D4", platform: 2, bench: 3 }],
- [2, "station/washroom1/status", { state: "green", visits: 2, water: "OK", smell: 600, last_cleaned: "09:10" }],
- [2, "station/washroom2/status", { state: "red", visits: 6, water: "OK", smell: 2300, last_cleaned: "08:40" }],
- [2, "station/washroom3/status", { state: "yellow", visits: 3, water: "OK", smell: 900, last_cleaned: "09:30" }],
- [2, "station/washroom4/status", { state: "red", visits: 5, water: "EMPTY", smell: 1900, last_cleaned: "08:55" }],
- [15, "station/washroom2/cleaning", { cleaner: "Cleaner 1", time: "14:32" }], [16, "station/gate1", { result: "valid", card: "A1B2C3D4" }],
+ [2, "station/washroom1/status", { state: "red", visits: 6, water: "OK", smell: 2300, last_cleaned: "08:40" }],
+ [15, "station/washroom1/cleaning", { cleaner: "Cleaner 1", time: "14:32" }], [16, "station/gate1", { result: "valid", card: "A1B2C3D4" }],
  [17, "station/gate1", { result: "denied", card: "FFEE9900" }], [18, "station/air1/status", { level: "yellow", gas: 1700, temp: 33, humidity: 55, fan: 1 }],
  [19, "station/energy", { steps: 12, volts: 2.1, energy_mj: 2.2 }], [20, "station/platform1/train", { state: "departing" }]
 ];
