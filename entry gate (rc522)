@@ -1,0 +1,115 @@
+// RFID Entry Tap: RC522 + SG90 servo -> Smart Railway Station Website (via MQTT)
+// Website: https://station-live.github.io/smart-railway-station/
+// Wiring:  RC522: 3.3V -> 3V3, GND -> GND, SDA -> D5, SCK -> D18, MOSI -> D23, MISO -> D19, RST -> D22
+//          Servo: red -> VIN, brown -> GND, orange -> D13
+// Libraries: "MFRC522" and "ESP32Servo"
+
+#include <WiFi.h>
+#include <PubSubClient.h>
+#include <SPI.h>
+#include <MFRC522.h>
+#include <ESP32Servo.h>
+
+// ===================== CONFIGURATION =====================
+// Must be a 2.4 GHz Wi-Fi network (ESP32 does NOT support 5 GHz)
+const char* WIFI_SSID     = "GANDHI 5G";   // <-- Change if this is 5 GHz-only
+const char* WIFI_PASSWORD = "THNCPHG6";
+
+const char* MQTT_BROKER = "broker.hivemq.com";
+const int   MQTT_PORT   = 1883;
+const char* TOPIC       = "stationlive-nimra-7291/station/gate1";
+
+// Tap your card, copy its ID from the Serial Monitor, and paste it here
+const String VALID_CARDS[] = { "A1B2C3D4" };
+
+const int SS_PIN = 5, RST_PIN = 22, SERVO_PIN = 13;
+const int CLOSED_ANGLE = 0, OPEN_ANGLE = 90;
+const unsigned long OPEN_MS       = 3000;
+const unsigned long WIFI_RETRY_MS = 10000;  // 10s so handshake isn't interrupted
+const unsigned long MQTT_RETRY_MS = 3000;
+// =========================================================
+
+WiFiClient wifiClient;
+PubSubClient mqtt(wifiClient);
+MFRC522 rfid(SS_PIN, RST_PIN);
+Servo gate;
+
+unsigned long openedAt = 0, lastMqttRetry = 0, lastWifiRetry = 0;
+bool isOpen = false;
+
+void maintainConnections(unsigned long now) {
+  if (WiFi.status() != WL_CONNECTED) {
+    if (now - lastWifiRetry >= WIFI_RETRY_MS) {
+      lastWifiRetry = now;
+      Serial.printf("[WiFi] Connecting to \"%s\" ...\n", WIFI_SSID);
+      WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+    }
+    return;
+  }
+  if (!mqtt.connected() && (now - lastMqttRetry >= MQTT_RETRY_MS)) {
+    lastMqttRetry = now;
+    String clientId = "esp32-gate-" + String((uint32_t)ESP.getEfuseMac(), HEX);
+    if (mqtt.connect(clientId.c_str())) Serial.println("[MQTT] CONNECTED!");
+    else Serial.printf("[MQTT] FAILED (code %d). Retrying...\n", mqtt.state());
+  }
+}
+
+void checkCard() {
+  if (!rfid.PICC_IsNewCardPresent() || !rfid.PICC_ReadCardSerial()) return;
+
+  String card = "";
+  for (byte i = 0; i < rfid.uid.size; i++) {
+    if (rfid.uid.uidByte[i] < 0x10) card += "0";
+    card += String(rfid.uid.uidByte[i], HEX);
+  }
+  card.toUpperCase();
+
+  bool valid = false;
+  for (const String& c : VALID_CARDS) {
+    if (card == c) {
+      valid = true;
+      break;
+    }
+  }
+
+  if (valid) {
+    gate.write(OPEN_ANGLE);
+    openedAt = millis();
+    isOpen = true;
+  }
+
+  String msg = "{\"card\":\"" + card + "\",\"result\":\"" + (valid ? "valid" : "denied") + "\"}";
+  bool sent = mqtt.connected() && mqtt.publish(TOPIC, msg.c_str());
+  Serial.printf("Card %s | %s | %s\n", card.c_str(), valid ? "VALID" : "DENIED",
+                sent ? "SENT" : "not sent (offline)");
+
+  rfid.PICC_HaltA();
+  rfid.PCD_StopCrypto1();
+}
+
+void setup() {
+  Serial.begin(115200);
+  gate.attach(SERVO_PIN, 500, 2400);
+  gate.write(CLOSED_ANGLE);
+
+  SPI.begin();
+  rfid.PCD_Init();
+
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+  lastWifiRetry = millis();
+  mqtt.setServer(MQTT_BROKER, MQTT_PORT);
+}
+
+void loop() {
+  unsigned long now = millis();
+  maintainConnections(now);
+  if (mqtt.connected()) mqtt.loop();
+
+  checkCard();
+
+  if (isOpen && millis() - openedAt >= OPEN_MS) {
+    gate.write(CLOSED_ANGLE);
+    isOpen = false;
+  }
+}
