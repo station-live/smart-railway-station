@@ -1,0 +1,128 @@
+// Crowd Density + Footstep Energy -> Smart Railway Station Website (via MQTT)
+// Website: https://station-live.github.io/smart-railway-station/
+// Wiring:  IR entry: VCC -> 3V3, GND -> GND, OUT -> D26
+//          IR exit:  VCC -> 3V3, GND -> GND, OUT -> D27
+//          LEDs (each with 220 ohm): green -> D16, yellow -> D17, red -> D18
+//          Piezo disc: red -> 10k -> D34, black -> GND
+//          Protect D34: 1M resistor AND 3.3V zener from D34 to GND (zener stripe towards D34)
+
+#include <WiFi.h>
+#include <PubSubClient.h>
+
+// ===================== CONFIGURATION =====================
+// Must be a 2.4 GHz Wi-Fi network (ESP32 does NOT support 5 GHz)
+const char* WIFI_SSID     = "GANDHI 5G";   // <-- Change if this is 5 GHz-only
+const char* WIFI_PASSWORD = "THNCPHG6";
+
+const char* MQTT_BROKER  = "broker.hivemq.com";
+const int   MQTT_PORT    = 1883;
+const char* CROWD_TOPIC  = "stationlive-nimra-7291/station/platform1/crowd";
+const char* ENERGY_TOPIC = "stationlive-nimra-7291/station/energy";
+
+const int IR_IN = 26, IR_OUT = 27, PIEZO_PIN = 34;
+const int LED_G = 16, LED_Y = 17, LED_R = 18;
+
+const int   BUSY_COUNT    = 4;       // this many people = yellow
+const int   FULL_COUNT    = 8;       // this many people = red
+const int   STEP_RAW      = 600;     // piezo reading that counts as a step
+const float CAPACITOR_F   = 0.0001;  // assumed 100 uF, used only to ESTIMATE energy
+
+const unsigned long WIFI_RETRY_MS = 10000;  // 10s so handshake isn't interrupted
+const unsigned long MQTT_RETRY_MS = 3000;
+const unsigned long SEND_INTERVAL_MS = 2000;
+// =========================================================
+
+WiFiClient wifiClient;
+PubSubClient mqtt(wifiClient);
+
+int count = 0, steps = 0;
+float lastVolts = 0, energyMj = 0;
+bool wasIn = false, wasOut = false, sendNow = true;
+unsigned long lastIn = 0, lastOut = 0, lastStep = 0, lastSend = 0, lastMqttRetry = 0, lastWifiRetry = 0;
+
+void maintainConnections(unsigned long now) {
+  if (WiFi.status() != WL_CONNECTED) {
+    if (now - lastWifiRetry >= WIFI_RETRY_MS) {
+      lastWifiRetry = now;
+      Serial.printf("[WiFi] Connecting to \"%s\" ...\n", WIFI_SSID);
+      WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+    }
+    return;
+  }
+  if (!mqtt.connected() && (now - lastMqttRetry >= MQTT_RETRY_MS)) {
+    lastMqttRetry = now;
+    String clientId = "esp32-crowd-" + String((uint32_t)ESP.getEfuseMac(), HEX);
+    if (mqtt.connect(clientId.c_str())) {
+      Serial.println("[MQTT] CONNECTED!");
+      sendNow = true;
+    } else {
+      Serial.printf("[MQTT] FAILED (code %d). Retrying...\n", mqtt.state());
+    }
+  }
+}
+
+void publishStatus(unsigned long now) {
+  const char* level = count >= FULL_COUNT ? "red" : count >= BUSY_COUNT ? "yellow" : "green";
+  String crowd = "{\"count\":" + String(count) + ",\"level\":\"" + level + "\"}";
+  String energy = "{\"steps\":" + String(steps) + ",\"volts\":" + String(lastVolts, 2) +
+                  ",\"energy_mj\":" + String(energyMj, 2) + "}";
+
+  bool sent = false;
+  if (mqtt.connected()) {
+    bool cOk = mqtt.publish(CROWD_TOPIC, crowd.c_str(), true);
+    bool eOk = mqtt.publish(ENERGY_TOPIC, energy.c_str(), true);
+    sent = cOk && eOk;
+  }
+
+  Serial.printf("People: %d (%s) | Steps: %d | Volts: %.2f | Energy(est): %.2f mJ | %s\n",
+                count, level, steps, lastVolts, energyMj, sent ? "UPDATED" : "OFFLINE (not sent)");
+  lastSend = now;
+  sendNow = false;
+}
+
+void setup() {
+  Serial.begin(115200);
+  pinMode(IR_IN, INPUT);
+  pinMode(IR_OUT, INPUT);
+  pinMode(LED_G, OUTPUT);
+  pinMode(LED_Y, OUTPUT);
+  pinMode(LED_R, OUTPUT);
+  analogSetPinAttenuation(PIEZO_PIN, ADC_11db);
+
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+  lastWifiRetry = millis();
+  mqtt.setServer(MQTT_BROKER, MQTT_PORT);
+}
+
+void loop() {
+  unsigned long now = millis();
+  maintainConnections(now);
+  if (mqtt.connected()) mqtt.loop();
+
+  // IR modules give LOW when something is in front
+  bool in = digitalRead(IR_IN) == LOW;
+  bool out = digitalRead(IR_OUT) == LOW;
+  if (in && !wasIn && now - lastIn > 500) { count++; lastIn = now; sendNow = true; }
+  if (out && !wasOut && now - lastOut > 500) { if (count > 0) count--; lastOut = now; sendNow = true; }
+  wasIn = in;
+  wasOut = out;
+
+  int raw = analogRead(PIEZO_PIN);
+  if (raw > STEP_RAW && now - lastStep > 300) {
+    for (int i = 0; i < 200; i++) raw = max(raw, (int)analogRead(PIEZO_PIN));  // find the peak
+    lastStep = now;
+    steps++;
+    lastVolts = raw * 3.3 / 4095.0;
+    energyMj += 0.5 * CAPACITOR_F * lastVolts * lastVolts * 1000;
+    sendNow = true;
+  }
+
+  digitalWrite(LED_G, count < BUSY_COUNT ? HIGH : LOW);
+  digitalWrite(LED_Y, (count >= BUSY_COUNT && count < FULL_COUNT) ? HIGH : LOW);
+  digitalWrite(LED_R, count >= FULL_COUNT ? HIGH : LOW);
+
+  if (sendNow || now - lastSend >= SEND_INTERVAL_MS) {
+    publishStatus(now);
+  }
+}
