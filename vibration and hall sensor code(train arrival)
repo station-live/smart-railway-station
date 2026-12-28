@@ -1,0 +1,125 @@
+// Train Arrival Board: Vibration + Hall sensor + I2C LCD -> Website (via MQTT)
+// Website: https://station-live.github.io/smart-railway-station/
+// Wiring:  Vibration (SW-420): VCC -> 3V3, GND -> GND, DO -> D32
+//          Hall sensor module: VCC -> 3V3, GND -> GND, DO -> D34
+//          I2C LCD 16x2:       VCC -> VIN, GND -> GND, SDA -> D21, SCL -> D22
+// Magnet goes under the toy train; Hall sensor goes in the track at the platform.
+// Library needed: "LiquidCrystal I2C" (Arduino Library Manager)
+
+#include <WiFi.h>
+#include <PubSubClient.h>
+#include <Wire.h>
+#include <LiquidCrystal_I2C.h>
+
+// ===================== CONFIGURATION =====================
+// Must be a 2.4 GHz Wi-Fi network (ESP32 does NOT support 5 GHz)
+const char* WIFI_SSID     = "GANDHI 5G";   // <-- Change if this is 5 GHz-only
+const char* WIFI_PASSWORD = "THNCPHG6";
+
+const char* MQTT_BROKER   = "broker.hivemq.com";
+const int   MQTT_PORT     = 1883;
+const char* TOPIC         = "stationlive-nimra-7291/station/platform1/train";
+const char* LWT_PAYLOAD   = "{\"state\":\"offline\"}";
+
+const int VIB_PIN = 32, HALL_PIN = 34;
+const int VIB_ACTIVE  = HIGH;   // swap to LOW if it shows "approaching" when still
+const int HALL_ACTIVE = LOW;    // most Hall modules go LOW near a magnet
+
+const unsigned long APPROACH_TIMEOUT_MS = 15000;  // no arrival -> back to idle
+const unsigned long DEPART_SHOW_MS      = 5000;
+const unsigned long SEND_INTERVAL_MS    = 2000;
+const unsigned long WIFI_RETRY_MS       = 10000;  // 10s so handshake isn't interrupted
+const unsigned long MQTT_RETRY_MS       = 3000;
+// =========================================================
+
+WiFiClient wifiClient;
+PubSubClient mqtt(wifiClient);
+LiquidCrystal_I2C lcd(0x27, 16, 2);   // try 0x3F if the screen stays blank
+
+enum TrainState { IDLE, APPROACHING, BOARDING, DEPARTING };
+const char* NAMES[] = { "idle", "approaching", "boarding", "departing" };
+const char* SCREEN[] = { "No train", "Train arriving", "Now boarding", "Train departing" };
+
+TrainState state = IDLE;
+unsigned long stateSince = 0, lastSend = 0, lastMqttRetry = 0, lastWifiRetry = 0, lastMagnet = 0;
+bool sendNow = true;
+
+void setState(TrainState s) {
+  state = s;
+  stateSince = millis();
+  sendNow = true;
+  lcd.clear();
+  lcd.print("Platform 1");
+  lcd.setCursor(0, 1);
+  lcd.print(SCREEN[s]);
+}
+
+void maintainConnections(unsigned long now) {
+  if (WiFi.status() != WL_CONNECTED) {
+    if (now - lastWifiRetry >= WIFI_RETRY_MS) {
+      lastWifiRetry = now;
+      Serial.printf("[WiFi] Connecting to \"%s\" ...\n", WIFI_SSID);
+      WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+    }
+    return;
+  }
+  if (!mqtt.connected() && (now - lastMqttRetry >= MQTT_RETRY_MS)) {
+    lastMqttRetry = now;
+    String clientId = "esp32-train-" + String((uint32_t)ESP.getEfuseMac(), HEX);
+    if (mqtt.connect(clientId.c_str(), nullptr, nullptr, TOPIC, 0, true, LWT_PAYLOAD)) {
+      Serial.println("[MQTT] CONNECTED!");
+      sendNow = true;
+    } else {
+      Serial.printf("[MQTT] FAILED (code %d). Retrying...\n", mqtt.state());
+    }
+  }
+}
+
+void publishStatus(unsigned long now) {
+  String msg = String("{\"state\":\"") + NAMES[state] + "\"}";
+  bool sent = mqtt.connected() && mqtt.publish(TOPIC, msg.c_str(), true);
+  Serial.printf("Train: %-11s | Website: %s\n", NAMES[state], sent ? "UPDATED" : "OFFLINE (not sent)");
+  lastSend = now;
+  sendNow = false;
+}
+
+void setup() {
+  Serial.begin(115200);
+  pinMode(VIB_PIN, INPUT);
+  pinMode(HALL_PIN, INPUT);
+  lcd.init();
+  lcd.backlight();
+  setState(IDLE);
+
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+  lastWifiRetry = millis();
+  mqtt.setServer(MQTT_BROKER, MQTT_PORT);
+}
+
+void loop() {
+  unsigned long now = millis();
+  maintainConnections(now);
+  if (mqtt.connected()) mqtt.loop();
+
+  bool vibration = digitalRead(VIB_PIN) == VIB_ACTIVE;
+  bool magnet = digitalRead(HALL_PIN) == HALL_ACTIVE;
+  now = millis();
+  if (magnet) lastMagnet = now;
+
+  if (magnet && state != BOARDING) {
+    setState(BOARDING);
+  } else if (state == IDLE && vibration) {
+    setState(APPROACHING);
+  } else if (state == BOARDING && now - lastMagnet > 1000) {
+    setState(DEPARTING);
+  } else if (state == APPROACHING && now - stateSince > APPROACH_TIMEOUT_MS) {
+    setState(IDLE);
+  } else if (state == DEPARTING && now - stateSince > DEPART_SHOW_MS) {
+    setState(IDLE);
+  }
+
+  if (sendNow || millis() - lastSend >= SEND_INTERVAL_MS) {
+    publishStatus(millis());
+  }
+}
