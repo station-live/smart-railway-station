@@ -1,0 +1,145 @@
+// Yellow Line Alert: HC-SR04 -> Smart Railway Station Website (via MQTT)
+// Website: https://station-live.github.io/smart-railway-station/
+// Wiring:  VCC -> VIN, GND -> GND, TRIG -> D26
+//          ECHO -> 1k resistor -> D33, and D33 -> 2k resistor -> GND
+// Buzzer:  + -> D25, - -> GND          Red LED: D27 -> 220 ohm -> LED -> GND
+// Button (optional): D14 -> button -> GND. Press = train boarding (no alert), press again = normal
+
+#include <WiFi.h>
+#include <PubSubClient.h>
+
+// ===================== CONFIGURATION =====================
+// Must be a 2.4 GHz Wi-Fi network (ESP32 does NOT support 5 GHz)
+const char* WIFI_SSID     = "GANDHI 5G";   // <-- Change if this is 5 GHz-only
+const char* WIFI_PASSWORD = "THNCPHG6";
+
+const char* MQTT_BROKER   = "broker.hivemq.com";
+const int   MQTT_PORT     = 1883;
+const char* TOPIC         = "stationlive-nimra-7291/station/platform1/yellowline";
+const char* TRAIN_TOPIC   = "stationlive-nimra-7291/station/platform1/train";
+const char* LWT_PAYLOAD   = "{\"state\":\"offline\",\"alert\":0}";
+
+const int   TRIG_PIN = 26, ECHO_PIN = 33, BUZZER_PIN = 25, LED_PIN = 27, BUTTON_PIN = 14;
+const float LINE_CM  = 10;   // closer than this = line crossed (tune for your model)
+
+const unsigned long CHECK_INTERVAL_MS = 100;
+const unsigned long SEND_INTERVAL_MS  = 2000;
+const unsigned long WIFI_RETRY_MS     = 10000; // 10s so Wi-Fi handshake isn't cut short
+const unsigned long MQTT_RETRY_MS     = 3000;
+// =========================================================
+
+WiFiClient wifiClient;
+PubSubClient mqtt(wifiClient);
+
+unsigned long lastSend = 0, lastCheck = 0, lastMqttRetry = 0, lastWifiRetry = 0, lastPress = 0;
+float distanceCm = -1;
+bool crossed = false, boarding = false, lastButton = HIGH, sendNow = true;
+bool lastBoardingPublished = false;
+bool trainSynced = false;
+int changeCount = 0;
+
+float readDistance() {
+  digitalWrite(TRIG_PIN, LOW);
+  delayMicroseconds(2);
+  digitalWrite(TRIG_PIN, HIGH);
+  delayMicroseconds(10);
+  digitalWrite(TRIG_PIN, LOW);
+  long us = pulseIn(ECHO_PIN, HIGH, 15000);  // ~2.5 m max range, less blocking
+  return us == 0 ? -1 : us * 0.0343 / 2.0;   // -1 = no echo
+}
+
+void maintainConnections(unsigned long now) {
+  if (WiFi.status() != WL_CONNECTED) {
+    if (now - lastWifiRetry >= WIFI_RETRY_MS) {
+      lastWifiRetry = now;
+      Serial.printf("[WiFi] Connecting to \"%s\" ...\n", WIFI_SSID);
+      WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+    }
+    return;
+  }
+
+  if (!mqtt.connected() && (now - lastMqttRetry >= MQTT_RETRY_MS)) {
+    lastMqttRetry = now;
+    String clientId = "esp32-yellow-" + String((uint32_t)ESP.getEfuseMac(), HEX);
+    if (mqtt.connect(clientId.c_str(), nullptr, nullptr, TOPIC, 0, true, LWT_PAYLOAD)) {
+      Serial.println("[MQTT] CONNECTED!");
+      sendNow = true;
+      trainSynced = false;  // ensure train topic syncs on reconnect
+    } else {
+      Serial.printf("[MQTT] FAILED (code %d). Retrying...\n", mqtt.state());
+    }
+  }
+}
+
+void publishStatus(unsigned long now) {
+  bool alert = crossed && !boarding;
+  const char* state = boarding ? "boarding" : (crossed ? "crossed" : "clear");
+  String msg = "{\"state\":\"" + String(state) + "\",\"alert\":" + String(alert ? 1 : 0) + "}";
+
+  bool sent = false;
+  if (mqtt.connected()) {
+    sent = mqtt.publish(TOPIC, msg.c_str(), true);
+    if (!trainSynced || boarding != lastBoardingPublished) {
+      String train = String("{\"state\":\"") + (boarding ? "boarding" : "idle") + "\"}";
+      mqtt.publish(TRAIN_TOPIC, train.c_str(), true);
+      lastBoardingPublished = boarding;
+      trainSynced = true;
+    }
+  }
+
+  Serial.printf("Distance: %.1f cm | State: %-8s | Alert: %d | Website: %s\n",
+                distanceCm, state, alert ? 1 : 0, sent ? "UPDATED" : "OFFLINE (not sent)");
+  lastSend = now;
+  sendNow = false;
+}
+
+void setup() {
+  Serial.begin(115200);
+  pinMode(TRIG_PIN, OUTPUT);
+  pinMode(ECHO_PIN, INPUT);
+  pinMode(BUZZER_PIN, OUTPUT);
+  pinMode(LED_PIN, OUTPUT);
+  pinMode(BUTTON_PIN, INPUT_PULLUP);
+
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+  lastWifiRetry = millis();
+  mqtt.setServer(MQTT_BROKER, MQTT_PORT);
+}
+
+void loop() {
+  unsigned long now = millis();
+  maintainConnections(now);
+  if (mqtt.connected()) mqtt.loop();
+
+  bool button = digitalRead(BUTTON_PIN);
+  if (button == LOW && lastButton == HIGH && now - lastPress > 300) {
+    lastPress = now;
+    boarding = !boarding;
+    sendNow = true;
+  }
+  lastButton = button;
+
+  if (now - lastCheck >= CHECK_INTERVAL_MS) {
+    lastCheck = now;
+    distanceCm = readDistance();
+    bool near = distanceCm > 0 && distanceCm < LINE_CM;
+
+    // 3 matching readings in a row, to ignore false echoes
+    changeCount = (near != crossed) ? changeCount + 1 : 0;
+    if (changeCount >= 3) {
+      crossed = near;
+      changeCount = 0;
+      sendNow = true;
+    }
+  }
+
+  // Buzzer and LED work even without Wi-Fi
+  bool alarmOn = crossed && !boarding;
+  digitalWrite(BUZZER_PIN, alarmOn ? HIGH : LOW);
+  digitalWrite(LED_PIN, alarmOn ? HIGH : LOW);
+
+  if (sendNow || now - lastSend >= SEND_INTERVAL_MS) {
+    publishStatus(now);
+  }
+}
