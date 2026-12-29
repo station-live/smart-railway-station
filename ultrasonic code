@@ -19,7 +19,7 @@ const char* TOPIC         = "stationlive-nimra-7291/station/platform1/yellowline
 const char* TRAIN_TOPIC   = "stationlive-nimra-7291/station/platform1/train";
 const char* LWT_PAYLOAD   = "{\"state\":\"offline\",\"alert\":0}";
 
-const int   TRIG_PIN = 26, ECHO_PIN = 33, BUZZER_PIN = 25, LED_PIN = 27, BUTTON_PIN = 14;
+const int   TRIG_PIN = 5, ECHO_PIN = 18, BUZZER_PIN = 19, LED_PIN = 23, BUTTON_PIN = 4;
 const float LINE_CM  = 10;   // closer than this = line crossed (tune for your model)
 
 const unsigned long CHECK_INTERVAL_MS = 100;
