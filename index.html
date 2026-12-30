@@ -90,7 +90,7 @@ const nowT = () => new Date().toLocaleTimeString([], { hour: "2-digit", minute: 
 const high = w => w.smell > CONFIG.smellHigh;
 const prio = w => w.needs && !w.done ? (high(w) ? 3 : 2) : w.done ? 0 : 1;
 const show = (id, on) => $(id).classList.toggle("hide", !on);
-function setW(n, o) { const w = W[n - 1]; if (!w) return; const needs = o.state === "red" || o.smell > CONFIG.smellHigh; if (needs && !w.needs) w.done = false; Object.assign(w, o, { needs, at: Date.now() }); }
+function setW(n, o) { const w = W[n - 1]; if (!w) return; const needs = o.state === undefined ? w.needs : o.state === "red" || o.smell > CONFIG.smellHigh; if (needs && !w.needs) w.done = false; Object.assign(w, o, { needs, at: Date.now() }); }
 function cleanedMsg(n, o) { const w = W[n - 1]; if (!w) return; Object.assign(w, { state: "green", needs: false, done: true, doneAt: o.time, last_cleaned: o.cleaner + " at " + o.time }); C.unshift({ w: "Washroom " + n, n: o.cleaner, t: o.time }); C.length = Math.min(C.length, 10); }
 function tick(w, n, on) {
   if (on) { w.done = true; w.doneAt = nowT(); w.logRef = { w: "Washroom " + n, n: "Staff", t: w.doneAt }; C.unshift(w.logRef); C.length = Math.min(C.length, 10); }
@@ -111,8 +111,10 @@ function render() {
     c.append(h("div", "tn", "Washroom 1"),
       h("div", "big", status),
       h("div", "big", "AQI: " + (!has || !w.smell ? "--" : (w.aqi ?? Math.round(w.smell * 500 / 4095)) + (hi ? " (HIGH)" : " (Good)"))),
+      h("div", "big", "Water: " + (w.water || "--")),
       h("div", "sub", !has ? "Waiting for sensor" : !live ? "No new reading for over 10 s" : !w.smell ? "No signal from sensor" : "Live reading"));
-    if (mg) c.append(h("div", "sub", "Water " + (w.water || "--") + ", visits " + (w.visits == null ? "--" : w.visits) + ", " + (w.last_cleaned || "never cleaned")));
+    if (mg) c.append(h("div", "sub", "Visits " + (w.visits == null ? "--" : w.visits) + ", " + (w.last_cleaned || "never cleaned")));
+    if (w.water === "LOW") c.append(h("div", "lab", "Water is LOW: please refill"));
     if (hi && !w.done) c.append(h("div", "lab", "High AQI: clean this first"));
     if (st) { const l = h("label", "tick"), cb = h("input"); cb.type = "checkbox"; cb.checked = w.done; cb.onchange = () => tick(w, n, cb.checked);
       l.append(cb, document.createTextNode("I cleaned this washroom")); c.append(l); }
