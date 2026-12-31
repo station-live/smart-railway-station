@@ -63,7 +63,7 @@ const CONFIG = { broker: "wss://broker.hivemq.com:8884/mqtt", esc1: 15, esc2: 30
 
 const $ = s => document.querySelector(s);
 const h = (t, c, x) => { const e = document.createElement(t); if (c) e.className = c; if (x !== undefined) e.textContent = x; return e; };
-const S = { crowd: {}, yl: {}, train: {}, air: {}, energy: {}, gate: { ok: 0, no: 0 } };
+const S = { fire: {}, crowd: {}, yl: {}, train: {}, air: {}, energy: {}, gate: { ok: 0, no: 0 } };
 let A = [], L = [], C = [], Y = [], user = null, mode = "connecting", nid = 1, ac = null;
 const LV = { green: "g", yellow: "y", red: "r" }, lbl = { g: "Normal", y: "Warning", r: "Alert", "": "No data" };
 const lv = x => LV[x] || "";
@@ -74,6 +74,7 @@ const cap = s => s ? s.charAt(0).toUpperCase() + s.slice(1) : "--";
 const last4 = c => c ? "****" + String(c).slice(-4) : "none";
 
 const T = [
+ ["Fire and Smoke", () => { const f = S.fire; return [f.state === "fire" ? "red" : f.state === "safe" ? "green" : "", f.state === "fire" ? "FIRE ALARM" : f.state === "safe" ? "Safe" : cap(f.state), f.state === "fire" ? (f.flame ? "Flame detected" : f.smoke ? "Smoke detected" : "Alarm active") : "Platform 1"]; }],
  ["Crowd Density", () => [S.crowd.level, S.crowd.count != null ? S.crowd.count + " people" : "--", "Platform 1"]],
  ["Luggage", () => { const n = act().length, w = act().some(a => el(a) === "r") ? "r" : act().some(a => el(a) === "y") ? "y" : n ? "y" : "g"; return [Object.keys(LV).find(k => LV[k] === w), n ? n + " unattended" : "Clear", "Bench sensors"]; }],
  ["Lost and Found", () => { const n = L.filter(i => i.st === "In store").length; return [n ? "yellow" : "green", n + " in store", "Tagged bags"]; }],
@@ -130,7 +131,7 @@ function render() {
     yc.append(c); });
 
   const g = $("#tiles"); g.textContent = "";
-  T.filter(([n]) => ps ? (n === "Luggage" || n === "Air Quality") : gd ? n === "Yellow Line" : n !== "Air Quality").forEach(([n, f]) => { const [l, b, s] = f(), k = lv(l), c = h("div", "tile " + k);
+  T.filter(([n]) => ps ? (n === "Luggage" || n === "Air Quality" || n === "Fire and Smoke") : gd ? (n === "Yellow Line" || n === "Fire and Smoke") : n !== "Air Quality").forEach(([n, f]) => { const [l, b, s] = f(), k = lv(l), c = h("div", "tile " + k);
     c.append(h("div", "tn", n), h("div", "big", b), h("div", "sub", s || ""), h("div", "lab", lbl[k])); g.append(c); });
 
   const a = $("#alerts"); a.textContent = "";
@@ -174,6 +175,7 @@ function msg(t, o) {
     if (a) a.tag = o.tag;
   } else if (/^station\/washroom\d\/status$/.test(t)) setW(+t[16], o);
   else if (/^station\/washroom\d\/cleaning$/.test(t)) cleanedMsg(+t[16], o);
+  else if (t === "station/platform1/fire") { if (o.state === "fire" && S.fire.state !== "fire") { beep(); $("#live").textContent = "Fire alarm, platform 1"; } S.fire = o; }
   else if (t === "station/platform1/crowd") S.crowd = o;
   else if (t === "station/platform1/yellowline") { if (o.alert && !S.yl.alert) { Y.unshift({ p: 1, t: nowT(), ack: false }); Y.length = Math.min(Y.length, 20); beep(); $("#live").textContent = "Someone crossed the yellow line, platform 1"; } S.yl = o; }
   else if (t === "station/platform1/train") S.train = o;
